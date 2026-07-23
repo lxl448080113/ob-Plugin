@@ -1,5 +1,29 @@
 # Release Notes
 
+## Xiaohongshu Importer Plus 1.0.3
+
+Patch release restoring mobile share-link imports after Xiaohongshu began generating `xhslink.cn` links.
+
+### Fixes
+
+- Added support for `xhslink.cn` and historical `xhslink.com` short-link formats
+- Upgraded short links to HTTPS before requesting them for mobile platform compatibility
+- Preserved `xsec_token` and other note query parameters during URL normalization
+- Added exact-host validation and safer handling of punctuation and invisible characters in share text
+- Requested the desktop page representation so structured note data remains available on mobile
+- Preferred structured note titles and stopped imports when Xiaohongshu returns no note data
+
+### Validation
+
+- Added regression tests for desktop URLs, mobile share text, short-link variants, and lookalike hosts
+- Verified the reported desktop and mobile links resolve to the same note with the expected title, content, and images
+
+### Release assets
+
+- `main.js`
+- `manifest.json`
+- `styles.css`
+
 ## Xiaohongshu Importer Plus 1.0.1
 
 Patch release for image link stability after moving notes.
