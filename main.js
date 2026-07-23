@@ -20,6 +20,84 @@ const DEFAULT_SETTINGS = {
   frontmatterFields: [],
 };
 
+const XHS_SHORT_LINK_HOSTS = new Set(["xhslink.com", "xhslink.cn"]);
+const XHS_NOTE_HOSTS = new Set(["xiaohongshu.com", "www.xiaohongshu.com"]);
+const XHS_REQUEST_HEADERS = Object.freeze({
+  Accept: "text/html,application/xhtml+xml",
+  "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+  "User-Agent":
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
+});
+
+function cleanURLCandidate(candidate) {
+  return candidate
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/gu, "")
+    .replace(/[.,，。;；!！?？、)\]}>）】》」』]+$/u, "");
+}
+
+function normalizeXHSURL(candidate) {
+  try {
+    const parsed = new URL(cleanURLCandidate(candidate));
+    if (!["http:", "https:"].includes(parsed.protocol)) {
+      return null;
+    }
+
+    if (parsed.username || parsed.password || parsed.port) {
+      return null;
+    }
+
+    const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
+    if (XHS_SHORT_LINK_HOSTS.has(hostname)) {
+      const pathSegments = parsed.pathname.split("/").filter(Boolean);
+      if (pathSegments.length < 2) {
+        return null;
+      }
+
+      parsed.protocol = "https:";
+      parsed.hostname = hostname;
+      parsed.hash = "";
+      return parsed.toString();
+    }
+
+    if (!XHS_NOTE_HOSTS.has(hostname)) {
+      return null;
+    }
+
+    const notePathMatch = parsed.pathname.match(
+      /^\/(discovery\/item|explore|search_result)\/([a-zA-Z0-9]+)\/?$/,
+    );
+    if (!notePathMatch) {
+      return null;
+    }
+
+    parsed.protocol = "https:";
+    parsed.hostname = "www.xiaohongshu.com";
+    parsed.hash = "";
+    if (notePathMatch[1] === "explore") {
+      parsed.pathname = `/discovery/item/${notePathMatch[2]}`;
+    }
+
+    return parsed.toString();
+  } catch (_error) {
+    return null;
+  }
+}
+
+function extractXHSURL(text) {
+  const candidates =
+    String(text || "").match(
+      /https?:\/\/[^\s\u200B-\u200D\u2060\uFEFF<>"'`,，。；！？？、)\]}>）】》」』]+/giu,
+    ) || [];
+  for (const candidate of candidates) {
+    const normalized = normalizeXHSURL(candidate);
+    if (normalized) {
+      return normalized;
+    }
+  }
+
+  return null;
+}
+
 function createFieldId() {
   return `field-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
 }
@@ -217,19 +295,7 @@ class XiaohongshuImporterPlugin extends Plugin {
   }
 
   extractURL(text) {
-    const shortLinkMatch = text.match(/http:\/\/xhslink\.com\/a?o?\/[^\s,，]+/);
-    if (shortLinkMatch) {
-      return shortLinkMatch[0];
-    }
-
-    const standardLinkMatch = text.match(
-      /https:\/\/www\.xiaohongshu\.com\/(?:discovery\/item|explore)\/[a-zA-Z0-9]+(?:\?[^\s,，]*)?/,
-    );
-    if (!standardLinkMatch) {
-      return null;
-    }
-
-    return standardLinkMatch[0].replace("/explore/", "/discovery/item/");
+    return extractXHSURL(text);
   }
 
   sanitizeFilename(text) {
@@ -382,12 +448,24 @@ class XiaohongshuImporterPlugin extends Plugin {
 
   async importXHSNote(url, downloadMedia) {
     try {
-      const html = (await requestUrl({ url })).text;
-      const title = this.extractTitle(html);
-      const videoUrl = this.extractVideoUrl(html);
-      const images = this.extractImages(html);
-      const content = this.extractContent(html);
-      const isVideo = this.isVideoNote(html);
+      const html = (
+        await requestUrl({
+          url,
+          headers: { ...XHS_REQUEST_HEADERS },
+        })
+      ).text;
+      const note = this.getNoteDetail(html);
+      if (!note) {
+        throw new Error(
+          "Xiaohongshu returned no note data. The share link may have expired or the page format may have changed.",
+        );
+      }
+
+      const title = this.extractTitle(html, note);
+      const videoUrl = this.extractVideoUrl(html, note);
+      const images = this.extractImages(html, note);
+      const content = this.extractContent(html, note);
+      const isVideo = this.isVideoNote(html, note);
       const today = new Date().toISOString().split("T")[0];
 
       const noteFolder = (this.settings.noteFolder || "").trim();
@@ -484,7 +562,12 @@ class XiaohongshuImporterPlugin extends Plugin {
     }
   }
 
-  extractTitle(html) {
+  extractTitle(html, note = this.getNoteDetail(html)) {
+    const noteTitle = typeof note?.title === "string" ? note.title.trim() : "";
+    if (noteTitle) {
+      return noteTitle;
+    }
+
     const match = html.match(/<title>(.*?)<\/title>/);
     return match ? match[1].replace(" - 小红书", "") : "Untitled Xiaohongshu Note";
   }
@@ -510,12 +593,14 @@ class XiaohongshuImporterPlugin extends Plugin {
       return null;
     }
 
-    const noteId = Object.keys(state.note.noteDetailMap)[0];
-    return state.note.noteDetailMap[noteId]?.note || null;
+    return (
+      Object.values(state.note.noteDetailMap)
+        .map((entry) => entry?.note)
+        .find(Boolean) || null
+    );
   }
 
-  extractImages(html) {
-    const note = this.getNoteDetail(html);
+  extractImages(html, note = this.getNoteDetail(html)) {
     if (!note?.imageList) {
       return [];
     }
@@ -525,8 +610,7 @@ class XiaohongshuImporterPlugin extends Plugin {
       .filter((imageUrl) => imageUrl && imageUrl.startsWith("http"));
   }
 
-  extractVideoUrl(html) {
-    const note = this.getNoteDetail(html);
+  extractVideoUrl(html, note = this.getNoteDetail(html)) {
     const video = note?.video;
 
     if (!video?.media?.stream) {
@@ -544,7 +628,7 @@ class XiaohongshuImporterPlugin extends Plugin {
     return null;
   }
 
-  extractContent(html) {
+  extractContent(html, note = this.getNoteDetail(html)) {
     const htmlMatch = html.match(/<div id="detail-desc" class="desc">([\s\S]*?)<\/div>/);
     if (htmlMatch) {
       return (
@@ -556,7 +640,6 @@ class XiaohongshuImporterPlugin extends Plugin {
       );
     }
 
-    const note = this.getNoteDetail(html);
     if (!note?.desc) {
       return "Content not found";
     }
@@ -569,8 +652,7 @@ class XiaohongshuImporterPlugin extends Plugin {
     );
   }
 
-  isVideoNote(html) {
-    const note = this.getNoteDetail(html);
+  isVideoNote(html, note = this.getNoteDetail(html)) {
     return note?.type === "video";
   }
 
@@ -797,4 +879,10 @@ class XiaohongshuImportModal extends Modal {
 
 module.exports = {
   default: XiaohongshuImporterPlugin,
+  __test: {
+    XHS_REQUEST_HEADERS,
+    cleanURLCandidate,
+    extractXHSURL,
+    normalizeXHSURL,
+  },
 };
