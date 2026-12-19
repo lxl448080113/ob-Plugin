@@ -1,5 +1,11 @@
 # Release Notes
 
+## Xiaohongshu Importer Plus 1.0.4
+
+- Fixes “Xiaohongshu returned no note data” for valid notes when the page includes an empty JavaScript Set. Note text is preserved as written; unavailable pages are still rejected.
+- 修复部分可正常打开的笔记误报“没有笔记数据”的问题。无需修改现有设置或重新创建笔记。
+- To update manually, replace only `main.js`, `manifest.json`, and `styles.css` in the plugin folder, then reload the plugin. Keep your existing `data.json`.
+
 ## Xiaohongshu Importer Plus 1.0.3
 
 Patch release restoring mobile share-link imports after Xiaohongshu began generating `xhslink.cn` links.

@@ -135,3 +135,23 @@ test("requests a desktop representation so note data is available on mobile", ()
   assert.doesNotMatch(XHS_REQUEST_HEADERS["User-Agent"], /Mobile/);
   assert.match(XHS_REQUEST_HEADERS.Accept, /text\/html/);
 });
+
+test("reads notes when unrelated state contains empty sets and undefined", () => {
+  const plugin = new XiaohongshuImporterPlugin();
+  const note = {
+    title: 'The literal "undefined"',
+    desc: 'Keep new Set([]), a backslash \\ and "quoted undefined" unchanged.',
+    imageList: [{ urlDefault: "https://images.example/cover.jpg" }],
+  };
+  const state = `{"note":{"noteDetailMap":{"id":{"note":${JSON.stringify(note)}}}},"pendingNoteIds":new Set([]),"optional":undefined}`;
+  const html = `<script>window.__INITIAL_STATE__ = ${state}; </script>`;
+  assert.deepEqual(plugin.getNoteDetail(html), note);
+  assert.deepEqual(plugin.parseInitialState(html).pendingNoteIds, []);
+  assert.equal(plugin.parseInitialState(html).optional, null);
+});
+
+test("a page without note data still cannot be imported", () => {
+  const plugin = new XiaohongshuImporterPlugin();
+  assert.equal(plugin.getNoteDetail("<title>Page not found</title>"), null);
+  assert.equal(plugin.getNoteDetail("<script>window.__INITIAL_STATE__={}</script>"), null);
+});

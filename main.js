@@ -573,13 +573,17 @@ class XiaohongshuImporterPlugin extends Plugin {
   }
 
   parseInitialState(html) {
-    const match = html.match(/window\.__INITIAL_STATE__=(.*?)<\/script>/s);
+    const match = html.match(/window\.__INITIAL_STATE__\s*=\s*(.*?)<\/script>/s);
     if (!match) {
       return null;
     }
 
     try {
-      const json = match[1].trim().replace(/undefined/g, "null");
+      // Normalize known JavaScript literals without touching quoted note text.
+      const json = match[1].trim().replace(/;$/, "").replace(
+        /"(?:\\[\s\S]|[^"\\])*"|\bundefined\b|\bnew\s+Set\s*\(\s*\[\s*\]\s*\)/g,
+        (token) => token.startsWith('"') ? token : token === "undefined" ? "null" : "[]",
+      );
       return JSON.parse(json);
     } catch (error) {
       console.log(`Failed to parse initial state: ${error.message}`);
