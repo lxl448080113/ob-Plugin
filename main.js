@@ -64,7 +64,7 @@ function normalizeXHSURL(candidate) {
     }
 
     const notePathMatch = parsed.pathname.match(
-      /^\/(discovery\/item|explore|search_result)\/([a-zA-Z0-9]+)\/?$/,
+      /^\/(discovery\/item|explore|search_result|user\/profile\/[a-zA-Z0-9]+)\/([a-zA-Z0-9]+)\/?$/,
     );
     if (!notePathMatch) {
       return null;
@@ -83,7 +83,7 @@ function normalizeXHSURL(candidate) {
   }
 }
 
-function extractXHSURL(text) {
+function extractXHSURL(text, keepOriginal = false) {
   const candidates =
     String(text || "").match(
       /https?:\/\/[^\s\u200B-\u200D\u2060\uFEFF<>"'`,，。；！？？、)\]}>）】》」』]+/giu,
@@ -91,11 +91,68 @@ function extractXHSURL(text) {
   for (const candidate of candidates) {
     const normalized = normalizeXHSURL(candidate);
     if (normalized) {
-      return normalized;
+      return keepOriginal ? cleanURLCandidate(candidate) : normalized;
     }
   }
 
   return null;
+}
+
+function onlineVideoURL(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const url = new URL(raw);
+    if (!["http:", "https:"].includes(url.protocol) || url.port || url.username || url.password ||
+        !/(^|\.)xhscdn\.com$/i.test(url.hostname)) return null;
+    url.protocol = "https:";
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+function videoPlayer(url) {
+  const safeUrl = url.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  return `<video class="xhs-online-video" controls playsinline preload="metadata" src="${safeUrl}"></video>`;
+}
+
+function videoBlock(source, videoUrl, cover) {
+  const original = `[小红书原文](<${source}>)`;
+  const image = cover && (/^https?:\/\//i.test(cover)
+    ? new URL(cover).href
+    : encodeURI(cover).replace(/#/g, "%23"));
+  if (!videoUrl) {
+    const fallback = image ? `![Cover Image](<${image}>)` : "<!-- xhs-video -->";
+    return `${fallback}\n\n${original}`;
+  }
+  const link = image ? ` · [封面](<${image}>)` : "";
+  return `${videoPlayer(videoUrl)}\n\n${original}${link}`;
+}
+
+// Only replace a single importer-owned block, never an arbitrary link in the body.
+function findVideoBlock(markdown) {
+  const current = /^(<video class="xhs-online-video" [^\r\n>]*><\/video>|!\[Cover Image\]\(<([^>\r\n]+)>\)|<!-- xhs-video -->)\r?\n\r?\n\[小红书原文\]\(<([^>\r\n]+)>\)/gm;
+  const legacy = /^\[!\[Cover Image\]\(([^\r\n]+?)\)\]\((https?:\/\/[^\r\n]+)\)(?:\r?\n\r?\n\[Video Link\]\(https?:\/\/[^\r\n]+\))?\r?$/gm;
+  const matches = [...markdown.matchAll(current), ...markdown.matchAll(legacy)];
+  if (matches.length !== 1) return null;
+  const match = matches[0];
+  const source = match[3] || match[2];
+  if (!normalizeXHSURL(source)) return null;
+  return {
+    source,
+    update(videoUrl) {
+      const eol = markdown.includes("\r\n") ? "\r\n" : "\n";
+      const from = match.index;
+      if (match[3] && match[1].startsWith("<video")) {
+        return markdown.slice(0, from) + videoPlayer(videoUrl) + markdown.slice(from + match[1].length);
+      }
+      const replacement = match[3]
+        ? videoPlayer(videoUrl) + "\n\n[小红书原文](<" + source + ">)" + (match[2] ? ` · [封面](<${match[2]}>)` : "")
+        : videoBlock(source, videoUrl, match[1]);
+      const block = replacement.replace(/\n/g, eol);
+      return markdown.slice(0, from) + block + markdown.slice(from + match[0].trimEnd().length);
+    },
+  };
 }
 
 function createFieldId() {
@@ -187,7 +244,7 @@ class XiaohongshuImporterPlugin extends Plugin {
         return;
       }
 
-      const url = this.extractURL(result.text);
+      const url = extractXHSURL(result.text, true);
       if (!url) {
         new Notice("No valid Xiaohongshu URL found in the text.");
         return;
@@ -205,7 +262,7 @@ class XiaohongshuImporterPlugin extends Plugin {
           return;
         }
 
-        const url = this.extractURL(result.text);
+        const url = extractXHSURL(result.text, true);
         if (!url) {
           new Notice("No valid Xiaohongshu URL found in the text.");
           return;
@@ -213,6 +270,32 @@ class XiaohongshuImporterPlugin extends Plugin {
 
         await this.importXHSNote(url, result.downloadMedia);
       },
+    });
+
+    this.addCommand({
+      id: "refresh-video",
+      name: "刷新当前笔记的小红书视频",
+      callback: () => this.refreshVideo(this.app.workspace.getActiveFile()),
+    });
+
+    this.registerMarkdownPostProcessor((el, ctx) => {
+      for (const player of el.querySelectorAll("video.xhs-online-video")) {
+        if (player.nextElementSibling?.classList.contains("xhs-refresh-video")) continue;
+        const button = player.ownerDocument.createElement("button");
+        button.className = "xhs-refresh-video";
+        button.type = "button";
+        button.textContent = "刷新视频";
+        button.onclick = async () => {
+          button.disabled = true;
+          try {
+            const result = await this.refreshVideo(this.app.vault.getAbstractFileByPath(ctx.sourcePath));
+            if (result.ok && !result.changed) player.load();
+          } finally {
+            button.disabled = false;
+          }
+        };
+        player.after(button);
+      }
     });
 
     this.addSettingTab(new XiaohongshuSettingTab(this.app, this));
@@ -446,120 +529,217 @@ class XiaohongshuImporterPlugin extends Plugin {
     return `${lines.join("\n")}\n`;
   }
 
+  async fetchXHSNote(source) {
+    const url = normalizeXHSURL(source);
+    if (!url) throw new Error("不支持的小红书笔记链接。");
+    const { text: html } = await requestUrl({ url, headers: { ...XHS_REQUEST_HEADERS } });
+    const parsed = new URL(url);
+    const id = XHS_NOTE_HOSTS.has(parsed.hostname) ? parsed.pathname.split("/").filter(Boolean).pop() : null;
+    const note = this.getNoteDetail(html, id);
+    if (!note) throw new Error("小红书页面未返回对应笔记，请检查原文链接是否仍然可用。");
+    return { html, note };
+  }
+
+  async fetchVideoURL(source) {
+    const { html, note } = await this.fetchXHSNote(source);
+    const url = this.extractVideoUrl(html, note);
+    if (!url) throw new Error("未取得可播放的小红书视频地址。");
+    return url;
+  }
+
+  async refreshVideo(file) {
+    try {
+      if (file?.extension !== "md") throw new Error("请先打开一篇小红书视频笔记。");
+      const vault = this.app.vault;
+      const before = await vault.read(file);
+      const block = findVideoBlock(before);
+      if (!block) throw new Error("未找到唯一的小红书视频和原文链接。");
+      const url = await this.fetchVideoURL(block.source);
+      const updated = block.update(url);
+      if (updated !== before) {
+        await vault.process(file, (current) => {
+          if (current !== before) throw new Error("笔记内容已变更，请重新刷新。");
+          return updated;
+        });
+      }
+      new Notice("小红书视频地址已刷新。");
+      return { ok: true, changed: updated !== before };
+    } catch (error) {
+      new Notice(`视频刷新失败：${error.message}`);
+      return { ok: false, error: error.message };
+    }
+  }
+
+  async buildVideoMarkdown(source, videoUrl, image, downloadMedia, imageFolder, title) {
+    let cover = image;
+    if (cover && downloadMedia) {
+      cover = this.toMarkdownAssetPath(
+        await this.downloadMediaFile(cover, imageFolder, `${title}-cover`, "jpg"),
+      );
+    }
+    if (!videoUrl) new Notice("未取得视频地址，已保留原文，可稍后运行刷新视频命令。");
+    return videoBlock(source, videoUrl, cover) + "\n\n";
+  }
+
   async importXHSNote(url, downloadMedia) {
     try {
-      const html = (
-        await requestUrl({
-          url,
-          headers: { ...XHS_REQUEST_HEADERS },
-        })
-      ).text;
-      const note = this.getNoteDetail(html);
-      if (!note) {
-        throw new Error(
-          "Xiaohongshu returned no note data. The share link may have expired or the page format may have changed.",
-        );
-      }
+      const { html, note } = await this.fetchXHSNote(url);
 
       const title = this.extractTitle(html, note);
       const videoUrl = this.extractVideoUrl(html, note);
       const images = this.extractImages(html, note);
       const content = this.extractContent(html, note);
-      const isVideo = this.isVideoNote(html, note);
-      const today = new Date().toISOString().split("T")[0];
-
-      const noteFolder = (this.settings.noteFolder || "").trim();
-      const imageFolder = (this.settings.imageFolder || "").trim();
-      await this.ensureFolder(noteFolder);
-      if (downloadMedia) {
-        await this.ensureFolder(imageFolder);
-      }
-
-      const sanitizedTitle = this.sanitizeFilename(title);
-      const noteBaseName = this.sanitizeNoteFilename(isVideo ? `[V]${title}` : title);
-      const notePath = await this.getUniqueFilePath(noteFolder, noteBaseName, "md");
-      const frontmatterContext = this.buildPlaceholderContext({
-        title,
-        source: url,
-        date: today,
-        videoUrl,
+      const isVideo = this.isVideoNote(html, note) || Boolean(videoUrl);
+      return await this.saveImportedNote({
+        sourceUrl: url, title, content, images, isVideo, videoUrl,
+        tags: this.extractTags(content), downloadMedia, openFile: true,
       });
-
-      let markdown = `${this.buildFrontmatter(frontmatterContext)}# ${title}\n\n`;
-
-      if (isVideo) {
-        if (images.length > 0) {
-          let coverImage = images[0];
-          if (downloadMedia) {
-            const downloadedCover = await this.downloadMediaFile(
-              images[0],
-              imageFolder,
-              `${sanitizedTitle}-cover`,
-              "jpg",
-            );
-            coverImage = this.toMarkdownAssetPath(downloadedCover);
-          }
-          markdown += `[![Cover Image](${coverImage})](${url})\n\n`;
-        }
-
-        if (videoUrl) {
-          markdown += `[Video Link](${videoUrl})\n\n`;
-        } else {
-          new Notice("Video URL not found; imported note with cover image only.");
-        }
-
-        const cleanedContent = content.replace(/#\S+/g, "").trim();
-        markdown += `${cleanedContent.split("\n").join("\n")}\n\n`;
-
-        const tags = this.extractTags(content);
-        if (tags.length > 0) {
-          markdown += "```\n";
-          markdown += tags.map((tag) => `#${tag}`).join(" ");
-          markdown += "\n```\n";
-        }
-      } else {
-        let localImagePaths = [];
-        if (images.length > 0) {
-          if (downloadMedia) {
-            for (let index = 0; index < images.length; index += 1) {
-              const downloadedImage = await this.downloadMediaFile(
-                images[index],
-                imageFolder,
-                `${sanitizedTitle}-${index}`,
-                "jpg",
-              );
-              localImagePaths.push(this.toMarkdownAssetPath(downloadedImage));
-            }
-          } else {
-            localImagePaths = images;
-          }
-
-          markdown += `![Cover Image](${localImagePaths[0]})\n\n`;
-        }
-
-        const cleanedContent = content.replace(/#[^#\s]*(?:\s+#[^#\s]*)*\s*/g, "").trim();
-        markdown += `${cleanedContent.split("\n").join("\n")}\n\n`;
-
-        const tags = this.extractTags(content);
-        if (tags.length > 0) {
-          markdown += "```\n";
-          markdown += tags.map((tag) => `#${tag}`).join(" ");
-          markdown += "\n```\n\n";
-        }
-
-        if (localImagePaths.length > 0) {
-          markdown += `${localImagePaths.map((assetPath) => `![Image](${assetPath})`).join("\n")}\n`;
-        }
-      }
-
-      const createdFile = await this.app.vault.create(notePath, markdown);
-      await this.app.workspace.getLeaf(true).openFile(createdFile);
-      await this.saveSettings();
-      new Notice(`Imported Xiaohongshu note as ${notePath}`);
     } catch (error) {
-      console.log(`Failed to import note from ${url}: ${error.message}`);
+      console.log(`Failed to import note: ${error.message}`);
       new Notice(`Failed to import note: ${error.message}`);
     }
+  }
+
+  /**
+   * Import a note whose content was already fetched from the logged-in
+   * Xiaohongshu page (for example by OpenCLI). This uses the same folder,
+   * frontmatter, media and markdown settings as the regular link importer.
+   *
+   * Expected payload shape:
+   * { url, title, content, images: string[], has_video, video?, tags? }
+   */
+  async importPrefetchedNote(payload, downloadMedia = this.settings.downloadMedia, openFile = true) {
+    try {
+      if (!payload || typeof payload !== "object") {
+        throw new Error("Prefetched note payload must be an object.");
+      }
+
+      const sourceUrl = typeof payload.url === "string" ? payload.url.trim() : "";
+      if (!normalizeXHSURL(sourceUrl) || /[<>\r\n]/.test(sourceUrl)) {
+        throw new Error("Missing or invalid Xiaohongshu source URL.");
+      }
+
+      const title =
+        typeof payload.title === "string" && payload.title.trim()
+          ? payload.title.trim()
+          : "Untitled Xiaohongshu Note";
+      const content =
+        typeof payload.content === "string" && payload.content.trim()
+          ? payload.content.trim()
+          : "Content not found";
+      const images = Array.isArray(payload.images)
+        ? payload.images.filter((imageUrl) => typeof imageUrl === "string" && imageUrl.startsWith("http"))
+        : [];
+      const rawVideoUrl =
+        typeof payload.video === "string" && payload.video.trim()
+          ? payload.video
+          : typeof payload.videoUrl === "string" && payload.videoUrl.trim()
+            ? payload.videoUrl
+            : "";
+      let videoUrl = onlineVideoURL(rawVideoUrl);
+      const isVideo = payload.has_video === true || payload.hasVideo === true || Boolean(rawVideoUrl);
+      if (isVideo && !videoUrl) {
+        // A prefetched clip may include only the cover and original link.
+        videoUrl = await this.fetchVideoURL(sourceUrl).catch(() => null);
+      }
+
+      const contentTags = this.extractTags(content);
+      const payloadTags = Array.isArray(payload.tags)
+        ? payload.tags
+        : typeof payload.tags === "string"
+          ? payload.tags.split(/[\s,，]+/)
+          : [];
+      const tags = [
+        ...new Set(
+          [...contentTags, ...payloadTags]
+            .map((tag) => String(tag).replace(/^#/, "").trim())
+            .filter(Boolean),
+        ),
+      ];
+
+      return await this.saveImportedNote({
+        sourceUrl, title, content, images, isVideo, videoUrl, tags, downloadMedia, openFile,
+      });
+    } catch (error) {
+      console.log(`Failed to import prefetched note: ${error.message}`);
+      new Notice(`Failed to import prefetched note: ${error.message}`);
+      return { ok: false, error: error.message };
+    }
+  }
+
+  async saveImportedNote({ sourceUrl, title, content, images, isVideo, videoUrl, tags, downloadMedia, openFile }) {
+    const today = new Date().toISOString().split("T")[0];
+    const noteFolder = (this.settings.noteFolder || "").trim();
+    const imageFolder = (this.settings.imageFolder || "").trim();
+    await this.ensureFolder(noteFolder);
+    if (downloadMedia) {
+      await this.ensureFolder(imageFolder);
+    }
+
+    const sanitizedTitle = this.sanitizeFilename(title);
+    const noteBaseName = this.sanitizeNoteFilename(isVideo ? `[V]${title}` : title);
+    const notePath = await this.getUniqueFilePath(noteFolder, noteBaseName, "md");
+    const frontmatterContext = this.buildPlaceholderContext({
+      title,
+      source: sourceUrl,
+      date: today,
+      videoUrl,
+    });
+
+    let markdown = `${this.buildFrontmatter(frontmatterContext)}# ${title}\n\n`;
+
+    if (isVideo) {
+      markdown += await this.buildVideoMarkdown(sourceUrl, videoUrl, images[0], downloadMedia, imageFolder, sanitizedTitle);
+
+      const cleanedContent = content.replace(/#\S+/g, "").trim();
+      markdown += `${cleanedContent.split("\n").join("\n")}\n\n`;
+
+      if (tags.length > 0) {
+        markdown += "```\n";
+        markdown += tags.map((tag) => `#${tag}`).join(" ");
+        markdown += "\n```\n";
+      }
+    } else {
+      let localImagePaths = [];
+      if (images.length > 0) {
+        if (downloadMedia) {
+          for (let index = 0; index < images.length; index += 1) {
+            const downloadedImage = await this.downloadMediaFile(
+              images[index],
+              imageFolder,
+              `${sanitizedTitle}-${index}`,
+              "jpg",
+            );
+            localImagePaths.push(this.toMarkdownAssetPath(downloadedImage));
+          }
+        } else {
+          localImagePaths = images;
+        }
+
+        markdown += `![Cover Image](${localImagePaths[0]})\n\n`;
+      }
+
+      const cleanedContent = content.replace(/#[^#\s]*(?:\s+#[^#\s]*)*\s*/g, "").trim();
+      markdown += `${cleanedContent.split("\n").join("\n")}\n\n`;
+
+      if (tags.length > 0) {
+        markdown += "```\n";
+        markdown += tags.map((tag) => `#${tag}`).join(" ");
+        markdown += "\n```\n\n";
+      }
+
+      if (localImagePaths.length > 0) {
+        markdown += `${localImagePaths.map((assetPath) => `![Image](${assetPath})`).join("\n")}\n`;
+      }
+    }
+
+    const createdFile = await this.app.vault.create(notePath, markdown);
+    if (openFile) {
+      await this.app.workspace.getLeaf(true).openFile(createdFile);
+    }
+    await this.saveSettings();
+    new Notice(`Imported Xiaohongshu note as ${notePath}`);
+    return { ok: true, path: notePath, title };
   }
 
   extractTitle(html, note = this.getNoteDetail(html)) {
@@ -591,17 +771,17 @@ class XiaohongshuImporterPlugin extends Plugin {
     }
   }
 
-  getNoteDetail(html) {
+  getNoteDetail(html, expectedId) {
     const state = this.parseInitialState(html);
     if (!state?.note?.noteDetailMap) {
       return null;
     }
 
-    return (
-      Object.values(state.note.noteDetailMap)
-        .map((entry) => entry?.note)
-        .find(Boolean) || null
-    );
+    for (const [id, entry] of Object.entries(state.note.noteDetailMap)) {
+      const note = entry?.note;
+      if (note && (!expectedId || (note.noteId || id) === expectedId)) return note;
+    }
+    return null;
   }
 
   extractImages(html, note = this.getNoteDetail(html)) {
@@ -621,12 +801,11 @@ class XiaohongshuImporterPlugin extends Plugin {
       return null;
     }
 
-    if (video.media.stream.h264 && video.media.stream.h264.length > 0) {
-      return video.media.stream.h264[0].masterUrl || null;
-    }
-
-    if (video.media.stream.h265 && video.media.stream.h265.length > 0) {
-      return video.media.stream.h265[0].masterUrl || null;
+    for (const codec of ["h264", "h265"]) {
+      for (const stream of video.media.stream[codec] || []) {
+        const url = onlineVideoURL(stream?.masterUrl);
+        if (url) return url;
+      }
     }
 
     return null;
@@ -726,7 +905,7 @@ class XiaohongshuSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Download images")
-      .setDesc("If enabled, note images are downloaded to the local vault. Videos remain remote links.")
+      .setDesc("Images can be saved locally. Videos always stream online and are never saved to the vault.")
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.downloadMedia).onChange(async (value) => {
           this.plugin.settings.downloadMedia = value;

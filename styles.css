@@ -85,3 +85,18 @@
 	width: 100%;
 	margin: 0;
 }
+
+video.xhs-online-video {
+	display: block;
+	width: 100%;
+	max-height: 68vh;
+	object-fit: contain;
+	border-radius: var(--radius-s);
+	background: #111;
+}
+
+button.xhs-refresh-video {
+	display: block;
+	margin: 6px 0 0 auto;
+	font-size: var(--font-ui-small);
+}

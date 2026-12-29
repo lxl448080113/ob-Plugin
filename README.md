@@ -11,14 +11,14 @@ An Obsidian plugin for importing Xiaohongshu (小红书) notes into your vault w
 - Configure frontmatter fields with editable order, enable state, and default values
 - Support frontmatter placeholders: `{{date}}`, `{{title}}`, `{{source}}`, `{{videoUrl}}`
 - Download note images into your vault and write Markdown image links back into the note
-- Keep videos as remote links instead of downloading large media files
+- Stream videos inline, keep the original note link, and refresh expired playback URLs manually
 
 - 支持将小红书分享文本或笔记链接直接导入 Obsidian
 - 支持在插件设置中配置默认笔记文件夹和图片文件夹
 - 支持配置 Frontmatter 字段，包括字段顺序、启用状态和默认值
 - 支持 Frontmatter 占位符：{{date}}、{{title}}、{{source}}、{{videoUrl}}
 - 支持将笔记图片下载到本地库中，并在笔记正文中写入 Markdown 图片链接
-- 视频内容保留为远程链接，不下载大型媒体文件
+- 在笔记内在线播放视频，保留原文，支持手动刷新播放地址，不下载视频文件
 
 ## Installation/安装方式
 
@@ -89,15 +89,21 @@ tags:
 3. 选择本次导入是否下载图片到本地。
 4. 插件会根据你的配置，在指定文件夹中创建一篇包含 Frontmatter、正文内容和媒体链接的笔记。
 
+### Video playback / 视频播放
+
+Open an imported video note in Reading view and press Play. Use **刷新视频** below the player or run **刷新当前笔记的小红书视频** to retrieve a fresh URL. The command can also update an older note with a single linked cover from this plugin. Refresh affects the player, not custom frontmatter.
+
+在阅读视图中打开视频笔记，点击播放。地址失效时，点击播放器下的 **刷新视频**，或运行命令 **刷新当前笔记的小红书视频**。旧版笔记若保留了插件生成的单个带原文链接的封面，也可以用此命令升级。刷新只改播放器区域，不重写自定义属性。
+
 ## Known limitations/已知限制
 
 - Parsing depends on the current Xiaohongshu page structure and embedded page data.
 - If Xiaohongshu changes its frontend structure, title, content, image, or video parsing may need updates.
-- Video notes currently store only a remote video link and optional cover image.
+- Streaming requires a network connection and a supported codec. Opening a video note can request metadata from the video host. Refresh needs an accessible original page.
 
 - 解析结果依赖小红书当前网页结构和页面内嵌数据。
 - 如果小红书调整前端结构，标题、正文、图片或视频解析逻辑可能需要同步更新。
-- 视频笔记目前仅保存远程视频链接，以及可选的封面图片。
+- 视频需要联网和设备解码支持。打开笔记可能向视频服务请求元数据，原文不可访问时无法刷新地址。
 
 ## Acknowledgements/
 

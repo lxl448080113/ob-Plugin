@@ -1,5 +1,12 @@
 # Release Notes
 
+## Xiaohongshu Importer Plus 1.0.5
+
+- 在 Obsidian 阅读视图直接播放小红书视频，保留原文和可用的封面链接，不下载视频文件。支持从作者主页复制的笔记链接。
+- 播放地址过期时，点击「刷新视频」或运行「刷新当前笔记的小红书视频」。旧版保留单个原文封面的笔记也可用此命令升级。原文不可访问时保留原笔记。
+- 需要 Obsidian 1.1.0 或更新版本。下载 `xhs-importer-1.0.5.zip`，将其中三个文件替换到 `.obsidian/plugins/xhs-importer/`，保留 `data.json`，然后重新启用插件。
+- Stream videos inline without saving video files. Refresh expired URLs in Reading view or via the command palette. Requires an accessible original page and Obsidian 1.1.0 or newer.
+
 ## Xiaohongshu Importer Plus 1.0.4
 
 - Fixes “Xiaohongshu returned no note data” for valid notes when the page includes an empty JavaScript Set. Note text is preserved as written; unavailable pages are still rejected.
