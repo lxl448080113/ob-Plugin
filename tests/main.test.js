@@ -6,6 +6,10 @@ const originalLoad = Module._load;
 
 class ObsidianComponent {}
 
+let respond = async () => {
+  throw new Error("requestUrl is not available in unit tests");
+};
+
 const obsidianStub = {
   Modal: ObsidianComponent,
   Notice: ObsidianComponent,
@@ -13,9 +17,7 @@ const obsidianStub = {
   PluginSettingTab: ObsidianComponent,
   Setting: ObsidianComponent,
   normalizePath: (value) => value,
-  requestUrl: async () => {
-    throw new Error("requestUrl is not available in unit tests");
-  },
+  requestUrl: (request) => respond(request),
 };
 
 Module._load = function loadWithObsidianStub(request, parent, isMain) {
@@ -261,4 +263,36 @@ test("normal image imports do not create a video player", async () => {
   assert.match(state.text, /ordinary text/);
   assert.match(state.text, /photo\.jpg/);
   assert.doesNotMatch(state.text, /<video/);
+});
+
+test("accepts rednote.com note links but not lookalike hosts", () => {
+  const link = "https://www.rednote.com/discovery/item/123?xsec_token=sample";
+  assert.equal(extractXHSURL(`share ${link}`), "https://www.xiaohongshu.com/discovery/item/123?xsec_token=sample");
+  assert.equal(extractXHSURL(link, true), link);
+  assert.equal(normalizeXHSURL("https://rednote.com.evil.example/explore/123"), null);
+});
+
+test("falls back to the mobile page when the desktop page withholds the note", async (t) => {
+  const original = respond;
+  t.after(() => { respond = original; });
+  const agents = [];
+  const note = {
+    noteId: "123", title: "t", desc: "d", type: "video",
+    imageList: [{ url: "http://sns-web-i10.rednotecdn.com/1.jpg" }],
+    video: { media: { stream: { h264: [{ masterUrl: "http://sns-v14.rednotecdn.com/a.mp4?sign=1" }] } } },
+  };
+  const page = (state) => ({ text: `<script>window.__INITIAL_STATE__=${JSON.stringify(state)}</script>` });
+  respond = async ({ headers }) => {
+    agents.push(headers["User-Agent"]);
+    return agents.length === 1
+      ? page({ note: { noteDetailMap: { undefined: { note: {} } } } })
+      : page({ noteData: { data: { noteData: note } } });
+  };
+  const { plugin } = videoFixture();
+  const result = await plugin.fetchXHSNote("https://www.rednote.com/explore/123");
+  assert.deepEqual(result.note, note);
+  assert.match(agents[0], /Macintosh/);
+  assert.match(agents[1], /iPhone/);
+  assert.deepEqual(plugin.extractImages(result.html, result.note), [note.imageList[0].url]);
+  assert.equal(plugin.extractVideoUrl(result.html, result.note), "https://sns-v14.rednotecdn.com/a.mp4?sign=1");
 });

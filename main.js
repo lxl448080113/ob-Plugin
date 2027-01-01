@@ -21,13 +21,19 @@ const DEFAULT_SETTINGS = {
 };
 
 const XHS_SHORT_LINK_HOSTS = new Set(["xhslink.com", "xhslink.cn"]);
-const XHS_NOTE_HOSTS = new Set(["xiaohongshu.com", "www.xiaohongshu.com"]);
+const XHS_NOTE_HOSTS = new Set([
+  "xiaohongshu.com", "www.xiaohongshu.com", "rednote.com", "www.rednote.com",
+]);
 const XHS_REQUEST_HEADERS = Object.freeze({
   Accept: "text/html,application/xhtml+xml",
   "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
   "User-Agent":
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36",
 });
+// Some notes redirect logged-out desktop visitors to /?undertake_note_error=unavailable
+// while the mobile page still serves them.
+const XHS_MOBILE_USER_AGENT =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 
 function cleanURLCandidate(candidate) {
   return candidate
@@ -103,7 +109,7 @@ function onlineVideoURL(raw) {
   try {
     const url = new URL(raw);
     if (!["http:", "https:"].includes(url.protocol) || url.port || url.username || url.password ||
-        !/(^|\.)xhscdn\.com$/i.test(url.hostname)) return null;
+        !/(^|\.)(xhscdn|rednotecdn)\.com$/i.test(url.hostname)) return null;
     url.protocol = "https:";
     return url.href;
   } catch {
@@ -532,12 +538,17 @@ class XiaohongshuImporterPlugin extends Plugin {
   async fetchXHSNote(source) {
     const url = normalizeXHSURL(source);
     if (!url) throw new Error("不支持的小红书笔记链接。");
-    const { text: html } = await requestUrl({ url, headers: { ...XHS_REQUEST_HEADERS } });
     const parsed = new URL(url);
     const id = XHS_NOTE_HOSTS.has(parsed.hostname) ? parsed.pathname.split("/").filter(Boolean).pop() : null;
-    const note = this.getNoteDetail(html, id);
-    if (!note) throw new Error("小红书页面未返回对应笔记，请检查原文链接是否仍然可用。");
-    return { html, note };
+    for (const userAgent of [XHS_REQUEST_HEADERS["User-Agent"], XHS_MOBILE_USER_AGENT]) {
+      const { text: html } = await requestUrl({
+        url,
+        headers: { ...XHS_REQUEST_HEADERS, "User-Agent": userAgent },
+      });
+      const note = this.getNoteDetail(html, id);
+      if (note) return { html, note };
+    }
+    throw new Error("小红书页面未返回对应笔记，请检查原文链接是否仍然可用。");
   }
 
   async fetchVideoURL(source) {
@@ -773,11 +784,12 @@ class XiaohongshuImporterPlugin extends Plugin {
 
   getNoteDetail(html, expectedId) {
     const state = this.parseInitialState(html);
-    if (!state?.note?.noteDetailMap) {
-      return null;
-    }
+    const entries = Object.entries(state?.note?.noteDetailMap || {});
+    // The mobile page keeps its single note here instead of in noteDetailMap.
+    const mobileNote = state?.noteData?.data?.noteData;
+    if (mobileNote?.noteId) entries.push([mobileNote.noteId, { note: mobileNote }]);
 
-    for (const [id, entry] of Object.entries(state.note.noteDetailMap)) {
+    for (const [id, entry] of entries) {
       const note = entry?.note;
       if (note && (!expectedId || (note.noteId || id) === expectedId)) return note;
     }
@@ -790,7 +802,7 @@ class XiaohongshuImporterPlugin extends Plugin {
     }
 
     return note.imageList
-      .map((image) => image.urlDefault || "")
+      .map((image) => image.urlDefault || image.url || "")
       .filter((imageUrl) => imageUrl && imageUrl.startsWith("http"));
   }
 
